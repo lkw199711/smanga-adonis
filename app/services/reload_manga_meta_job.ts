@@ -9,6 +9,7 @@ import {
   path_cache,
   is_directory,
   metaImgKeys,
+  findMetadataCharacter,
   find_smanga_meta_folder,
 } from '#utils/index'
 import { extract_metadata } from '#utils/unzip'
@@ -160,7 +161,7 @@ export default class ReloadMangaMetaJob {
         let metaContent = null
         let description = null
         if (!metaImgKeys.includes(metaName)) {
-          const char = characters.find((char: any) => char.name === file)
+          const char = findMetadataCharacter(characters, file, metaFiles)
           if (!char) continue
           metaName = 'character'
           metaContent = char.name

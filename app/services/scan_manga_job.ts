@@ -10,6 +10,7 @@ import {
   get_config,
   is_directory,
   metaImgKeys,
+  findMetadataCharacter,
   find_smanga_meta_folder,
 } from '#utils/index'
 import { S } from '../utils/convertText.js'
@@ -326,7 +327,7 @@ export default class ScanMangaJob {
       throw new Error('漫画文件不存在或挂载尚未就绪')
     }
 
-    if (this.scanState || this.forceChapterScan) {
+    if (this.scanState || (this.forceChapterScan && this.discoveredChapters.length === 0)) {
       const engine = resolveScanEngine()
       const input = mangaScanInput(
         this.libraryPath.resolve(this.pathInfo.pathContent),
@@ -765,7 +766,7 @@ export default class ScanMangaJob {
         let metaContent = null
         let description = null
         if (!metaImgKeys.includes(metaName)) {
-          const char = characters.find((char: any) => char.name === file)
+          const char = findMetadataCharacter(characters, file, metaFiles)
           if (!char) continue
           metaName = 'character'
           metaContent = char.name

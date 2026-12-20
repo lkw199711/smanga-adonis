@@ -443,3 +443,14 @@ export const metaImgKeys = [
   'banner-background',
   'other',
 ]
+
+export function findMetadataCharacter(
+  characters: { name: string; description?: string; file?: string }[], file: string, images: string[]
+) {
+  if (!Array.isArray(characters)) return undefined
+  const explicit = characters.find(character => (character?.file || character?.name) === file)
+  if (explicit) return explicit
+  const base = path.parse(file).name
+  if (images.filter(image => is_img(image) && path.parse(image).name === base).length !== 1) return undefined
+  return characters.find(character => !character?.file && character?.name === base)
+}

@@ -28,6 +28,12 @@ import { saveDirectoryMigrationCheckpoint, type QueueJobAttempt } from './sql_qu
 
 export async function runJobCommand(command: string, args: any, attempt?: QueueJobAttempt) {
   switch (command) {
+    case 'taskToptoonPreflight':
+      await (await import('../toptoon_import.js')).preflightToptoon(args.id)
+      break
+    case 'taskToptoonImport':
+      await (await import('../toptoon_import.js')).organizeToptoon(args.id)
+      break
     case 'taskScanPath':
       await new ScanPathJob(args).run()
       break

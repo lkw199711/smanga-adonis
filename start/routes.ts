@@ -190,6 +190,11 @@ router.delete('/task', [TasksController, 'destroy_all'])
 router.delete('/task/:taskIds/batch', [TasksController, 'destroy_batch'])
 
 // 系统工具
+const ToptoonImportsController = () => import('#controllers/toptoon_imports_controller')
+router.get('/system-tools/toptoon/targets', [ToptoonImportsController, 'targets'])
+router.post('/system-tools/toptoon/preview', [ToptoonImportsController, 'preview'])
+router.get('/system-tools/toptoon/:id', [ToptoonImportsController, 'show'])
+router.post('/system-tools/toptoon/:id', [ToptoonImportsController, 'submit'])
 router.post('/system-tools/directory-migration/check', [SystemToolsController, 'checkDirectoryMigration'])
 router.get('/system-tools/directory-migration/recent', [SystemToolsController, 'recentDirectoryMigrations'])
 router.post('/system-tools/directory-migration/target', [SystemToolsController, 'createDirectoryMigrationTarget'])

@@ -716,9 +716,15 @@ export default class ScanDiscoveryService {
   private hasDirectContentImages(dir: string) {
     if (this.directImageCache.has(dir)) return this.directImageCache.get(dir)!
     if (!this.safeStat(dir)?.isDirectory()) return false
-    const result = this.safeReadDir(dir, 'directory').some((entry) => {
+    const entries = this.safeReadDir(dir, 'directory')
+    const archives = new Set(entries
+      .filter(entry => this.looksLikeArchiveChapter(entry) && this.safeStat(path.join(dir, entry))?.isFile())
+      .map(entry => path.parse(entry).name.toLowerCase()))
+    const result = entries.some((entry) => {
       const entryPath = path.join(dir, entry)
-      return is_img(entryPath) && !this.isNonContentImage(entry)
+      if (!is_img(entryPath) || this.isNonContentImage(entry)) return false
+      const name = path.parse(entry).name.toLowerCase()
+      return !archives.has(name) && !archives.has(name.replace(/-1$/, ''))
     })
     this.directImageCache.set(dir, result)
     return result

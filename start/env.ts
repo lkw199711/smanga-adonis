@@ -44,4 +44,5 @@ export default await Env.create(new URL('../', import.meta.url), {
   |----------------------------------------------------------
   */
   HOMEPAGE_API_KEY: Env.schema.string.optional(),
+  TOPTOON_COOKIE: Env.schema.string.optional(),
 })

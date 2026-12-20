@@ -47,7 +47,7 @@ async function addTask({ taskName, command, args, priority, timeout }: AddTaskTy
 
   const config = get_config()
   const dispatchSync = config.debug?.dispatchSync === 1 || config.debug?.dispatchSync === '1'
-  if (dispatchSync && !command.startsWith('delete') && command !== 'taskDirectoryMigration') {
+  if (dispatchSync && !command.startsWith('delete') && !command.startsWith('taskToptoon') && command !== 'taskDirectoryMigration') {
     await runTaskSync(command, args)
     return {
       id: 'sync',
@@ -76,7 +76,8 @@ async function addTask({ taskName, command, args, priority, timeout }: AddTaskTy
   } else if (
     command === 'taskScanManga' ||
     command === 'finalizeScanRun' ||
-    command === 'taskDirectoryMigration'
+    command === 'taskDirectoryMigration' ||
+    command === 'taskToptoonImport'
   ) {
     const queueConfig = getQueueConfig()
     const taskQueue = resolveTaskQueue(taskName, command)
