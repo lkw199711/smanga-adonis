@@ -34,6 +34,9 @@ export async function runJobCommand(command: string, args: any, attempt?: QueueJ
     case 'taskToptoonImport':
       await (await import('../toptoon_import.js')).organizeToptoon(args.id)
       break
+    case 'taskToptoonScan':
+      await (await import('../toptoon_import.js')).scanToptoon(args.id)
+      break
     case 'taskScanPath':
       await new ScanPathJob(args).run()
       break

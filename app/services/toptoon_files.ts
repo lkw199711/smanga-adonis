@@ -8,8 +8,6 @@ import { chapterKey } from './toptoon_source.js'
 
 type ZipEntry = {
   entryName: string
-  isDirectory: boolean
-  header: { size: number }
   getData(): Buffer
 }
 type Zip = {
@@ -17,9 +15,32 @@ type Zip = {
   addFile(name: string, buffer: Buffer): void
   writeZip(file: string): void
 }
-const AdmZip = createRequire(import.meta.url)('adm-zip') as new (file?: string) => Zip
+const require = createRequire(import.meta.url)
+const AdmZip = require('adm-zip') as new (file?: string) => Zip
+const unzipper = require('unzipper') as {
+  Open: {
+    file(
+      file: string,
+      options: { tailSize: number }
+    ): Promise<{
+      files: { path: string; type: string; uncompressedSize: number }[]
+    }>
+  }
+}
 const imageName = /\.(?:jpe?g|png|webp|gif|avif|tiff?)$/i
+const downloadCoverName = /^cover\.(jpe?g|png|webp)$/i
 const maxImage = 24 * 1024 ** 2
+const windowsLinkUnavailable = new Set([
+  'EXDEV',
+  'ENOTSUP',
+  'EOPNOTSUPP',
+  'ENOSYS',
+  'EPERM',
+  'EACCES',
+  'EMLINK',
+  'EINVAL',
+  'UNKNOWN',
+])
 
 type FileStamp = { size: number; mtime: number; device: number; inode: number }
 export type Page = {
@@ -89,23 +110,22 @@ function newChapter(): LocalChapter {
 
 export async function zipPages(file: string): Promise<Page[]> {
   const signature = await stamp(file)
-  const entries = new AdmZip(file)
-    .getEntries()
-    .filter((entry) => !entry.isDirectory && imageName.test(entry.entryName))
-  return entries
-    .filter((entry) => !/(?:^|\/)(?:__MACOSX\/|\.\w|cover\.|folder\.)/i.test(entry.entryName))
+  const { files } = await unzipper.Open.file(file, { tailSize: 65557 })
+  return files
+    .filter((entry) => entry.type === 'File' && imageName.test(entry.path))
+    .filter((entry) => !/(?:^|\/)(?:__MACOSX\/|\.\w|cover\.|folder\.)/i.test(entry.path))
     .map((entry) => {
-      const name = path.posix.basename(entry.entryName)
+      const name = path.posix.basename(entry.path)
       const number = name.match(/^(\d+)(?=\.)/)
-      if (!number || entry.header.size < 1 || entry.header.size > maxImage)
+      if (!number || entry.uncompressedSize < 1 || entry.uncompressedSize > maxImage)
         throw new Error(`章包包含无法识别的页图：${file} / ${name}`)
       return {
         file,
         stamp: signature,
         number: Number(number[1]),
         extension: path.extname(name).toLowerCase(),
-        entry: entry.entryName,
-        bytes: entry.header.size,
+        entry: entry.path,
+        bytes: entry.uncompressedSize,
       }
     })
 }
@@ -131,6 +151,7 @@ export async function inventoryToptoon(source: string) {
   const chapters = new Map<string, LocalChapter>()
   const unclassified: string[] = []
   const covers: { file: string; order: number }[] = []
+  const foldersWithoutCover = new Set<string>()
   const sourceMeta = path.join(source, '.smanga')
   const metadata: DownloadMetadata =
     (await fs
@@ -144,7 +165,9 @@ export async function inventoryToptoon(source: string) {
     (metadata.chapters ?? []).map((row) => [row.name, row.imageCount ?? row.imageNum])
   )
   const chapterCounts = new Map(
-    (metadata.archiveChapters ?? []).map((row) => [chapterKey(row.name), row.imageCount])
+    (metadata.archiveChapters ?? [])
+      .filter((row) => Number.isSafeInteger(row.imageCount) && row.imageCount! > 0)
+      .map((row) => [chapterKey(row.name), row.imageCount])
   )
   const top = (await fs.readdir(source, { withFileTypes: true })).sort((a, b) =>
     a.name.localeCompare(b.name, 'zh-Hant', { numeric: true })
@@ -175,13 +198,18 @@ export async function inventoryToptoon(source: string) {
     const folderKey = range && !range[2] ? String(Number(range[1])) : chapterKey(entry.name)
     const matched = new Set<string>()
     const missingFromGroup = groupCounts.get(entry.name)
+    let coverCount = 0
     for (const child of files) {
       const image = path.join(file, child.name)
-      if (/^cover\.(jpe?g|png|webp)$/i.test(child.name)) {
-        covers.push({
-          file: image,
-          order: Number(range?.[1] ?? folderKey) || Number.MAX_SAFE_INTEGER,
-        })
+      if (downloadCoverName.test(child.name)) {
+        const stat = await fs.lstat(image).catch(missing)
+        if (stat?.isFile() && stat.size > 0) {
+          coverCount++
+          covers.push({
+            file: image,
+            order: Number(range?.[1] ?? folderKey) || Number.MAX_SAFE_INTEGER,
+          })
+        }
         continue
       }
       const name = path.parse(child.name)
@@ -209,6 +237,7 @@ export async function inventoryToptoon(source: string) {
         local.issues.push((error as Error).message)
       }
     }
+    if (!coverCount) foldersWithoutCover.add(entry.name)
     if (range?.[2]) {
       for (
         let number = Number(range[1]);
@@ -220,8 +249,9 @@ export async function inventoryToptoon(source: string) {
       }
     }
     if (Number.isSafeInteger(missingFromGroup) && missingFromGroup! > 0) {
+      const pageFileCount = files.filter((child) => !downloadCoverName.test(child.name)).length
       const allAssigned =
-        files.filter((child) => !/^cover\.(jpe?g|png|webp)$/i.test(child.name)).length ===
+        pageFileCount ===
         [...matched].reduce(
           (count, key) =>
             count +
@@ -230,9 +260,9 @@ export async function inventoryToptoon(source: string) {
         )
       for (const key of matched) {
         const local = chapters.get(key)!
-        if (files.length !== missingFromGroup)
+        if (pageFileCount + coverCount !== missingFromGroup)
           local.issues.push(
-            `分组 ${entry.name} 预期 ${missingFromGroup} 张图片，实际 ${files.length} 张`
+            `分组 ${entry.name} 预期 ${missingFromGroup} 张图片，实际 ${pageFileCount + coverCount} 张`
           )
         else if (allAssigned && local.sources.length === 1) local.expected = local.pages.length
       }
@@ -246,15 +276,21 @@ export async function inventoryToptoon(source: string) {
   return {
     chapters,
     covers: covers.sort((left, right) => left.order - right.order).map((cover) => cover.file),
+    foldersWithoutCover,
     unclassified,
   }
 }
 
-export async function inspectPages(pages: Page[], expected?: number) {
+export function inspectPages(pages: Page[], expected?: number, foldersWithoutCover: string[] = []) {
   const issues: string[] = []
   if (!pages.length) return ['缺少正文']
-  if (!expected) issues.push('无法验证末尾是否缺页，请填写可信的预期页数或提供对照章包')
-  else if (pages.length !== expected) issues.push(`预期 ${expected} 页，实际 ${pages.length} 页`)
+  if (expected === undefined) {
+    for (const folder of foldersWithoutCover) {
+      issues.push(`下载分组 ${folder} 缺少可用的 cover.jpg，可能尚未下载完整`)
+    }
+  } else if (pages.length !== expected) {
+    issues.push(`预期 ${expected} 页，实际 ${pages.length} 页`)
+  }
   const start = pages[0].number === 0 ? 0 : 1
   const found = new Set(pages.map((page) => page.number))
   if (found.size !== pages.length) issues.push('存在重复页号')
@@ -267,7 +303,11 @@ export async function inspectPages(pages: Page[], expected?: number) {
       `缺页：${missingPages.slice(0, 30).join('、')}${missingPages.length > 30 ? '…' : ''}`
     )
   if (pages.at(-1)!.number > 10000) issues.push('页号超出可验证范围')
-  if (issues.length) return issues
+  return issues
+}
+
+export async function inspectPageImages(pages: Page[]) {
+  const issues: string[] = []
   const archives = new Map<string, Zip>()
   for (const page of pages) {
     try {
@@ -304,9 +344,21 @@ export async function workDirectory(root: string) {
   return fs.mkdtemp(path.join(root, 'toptoon-'))
 }
 
+export async function linkForWork(file: string, target: string): Promise<boolean> {
+  if (process.platform !== 'linux' && process.platform !== 'win32') return false
+  try {
+    await fs.link(file, target)
+    return true
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException
+    if (process.platform !== 'win32' || !code || !windowsLinkUnavailable.has(code)) throw error
+    return false
+  }
+}
+
 export async function copyForWork(file: string, target: string, fromSource = true) {
-  if (fromSource && process.platform === 'linux') await fs.link(file, target)
-  else await fs.copyFile(file, target, constants.COPYFILE_EXCL)
+  if (fromSource && (await linkForWork(file, target))) return
+  await fs.copyFile(file, target, constants.COPYFILE_EXCL)
 }
 
 export async function packChapter(pages: Page[], target: string, work: string, source: string) {

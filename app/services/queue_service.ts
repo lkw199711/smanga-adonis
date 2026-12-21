@@ -77,7 +77,8 @@ async function addTask({ taskName, command, args, priority, timeout }: AddTaskTy
     command === 'taskScanManga' ||
     command === 'finalizeScanRun' ||
     command === 'taskDirectoryMigration' ||
-    command === 'taskToptoonImport'
+    command === 'taskToptoonImport' ||
+    command === 'taskToptoonScan'
   ) {
     const queueConfig = getQueueConfig()
     const taskQueue = resolveTaskQueue(taskName, command)

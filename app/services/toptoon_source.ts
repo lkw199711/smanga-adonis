@@ -1,4 +1,4 @@
-import axios from 'axios'
+import axios, { type AxiosProxyConfig } from 'axios'
 
 const origin = 'https://www.toptoon.net'
 const pageHosts = new Set(['www.toptoon.net', 'toptoon.net'])
@@ -7,6 +7,79 @@ const imageHosts = new Set([
   'tw-contents-image.toptoon.net',
   'contents-image.toptoon.net',
 ])
+
+type ToptoonResource = 'catalog' | 'reader' | 'image'
+
+export class ToptoonRequestError extends Error {}
+
+function configuredProxy(): AxiosProxyConfig | undefined {
+  const value = process.env.TOPTOON_PROXY?.trim()
+  if (!value) return undefined
+  try {
+    const url = new URL(value)
+    if (
+      !['http:', 'https:'].includes(url.protocol) ||
+      url.pathname !== '/' ||
+      url.search ||
+      url.hash
+    ) {
+      throw new Error('invalid proxy URL')
+    }
+    return {
+      protocol: url.protocol.slice(0, -1),
+      host: url.hostname.replace(/^\[|\]$/g, ''),
+      port: Number(url.port || (url.protocol === 'https:' ? 443 : 80)),
+      ...(url.username || url.password
+        ? {
+            auth: {
+              username: decodeURIComponent(url.username),
+              password: decodeURIComponent(url.password),
+            },
+          }
+        : {}),
+    }
+  } catch {
+    throw new ToptoonRequestError('TOPTOON_PROXY 格式无效，请使用 HTTP 或 HTTPS 代理地址')
+  }
+}
+
+function requestError(error: unknown, kind: ToptoonResource, hostname: string) {
+  const label = { catalog: '顶通作品目录', reader: '顶通免费後記阅读页', image: '顶通图片' }[kind]
+  const detail = axios.isAxiosError(error) ? error : undefined
+  const status = detail?.response?.status
+  if (status === 407)
+    return new ToptoonRequestError(`${label}请求失败，代理要求身份验证（HTTP 407）`)
+  if (status && status >= 300 && status < 400) {
+    const hint =
+      kind === 'reader'
+        ? '请在浏览器确认能打开该话，更新 TOPTOON_COOKIE 或绑定本地後記章包'
+        : kind === 'catalog'
+          ? '请在浏览器打开作品目录并检查会话，也可导入保存的目录 HTML'
+          : '请检查素材链接或选择已整理对照目录'
+    return new ToptoonRequestError(`${label}被重定向（HTTP ${status}）。${hint}`)
+  }
+  if (status === 401 || status === 403) {
+    return new ToptoonRequestError(
+      `${label}请求被拒绝（HTTP ${status}），请检查服务端网络与顶通会话`
+    )
+  }
+  if (status) return new ToptoonRequestError(`${label}请求失败（HTTP ${status}）`)
+  if (detail?.code === 'ECONNABORTED' || detail?.code === 'ETIMEDOUT') {
+    return new ToptoonRequestError(
+      `${label}请求超时（${hostname}），请检查服务端网络或配置 TOPTOON_PROXY`
+    )
+  }
+  if (detail?.code === 'ENOTFOUND' || detail?.code === 'EAI_AGAIN') {
+    return new ToptoonRequestError(
+      `${label}域名解析失败（${hostname}），请检查服务端 DNS 或代理设置`
+    )
+  }
+  if (detail?.code === 'ECONNREFUSED') {
+    return new ToptoonRequestError(`${label}连接被拒绝，请确认服务端代理已启动且端口正确`)
+  }
+  const code = detail?.code?.match(/^[A-Z][A-Z0-9_]{0,39}$/)?.[0]
+  return new ToptoonRequestError(`${label}读取失败（${hostname}${code ? `，${code}` : ''}）`)
+}
 
 export type ToptoonChapter = {
   id: string
@@ -28,7 +101,7 @@ export type ToptoonCatalog = {
   tags: string[]
   cover?: string
   assets: { name: string; url: string }[]
-  character: { name: string; description: string; file?: string }[]
+  character: { name: string; description: string; image?: string; file?: string }[]
   chapters: ToptoonChapter[]
 }
 
@@ -71,7 +144,7 @@ function block(markup: string, key: string) {
   return match?.[2] ?? ''
 }
 
-export function topToonUrl(input: string, kind: 'catalog' | 'reader' | 'image') {
+export function topToonUrl(input: string, kind: ToptoonResource) {
   const url = new URL(input, origin)
   const allowed = kind === 'image' ? imageHosts : pageHosts
   if (
@@ -90,25 +163,23 @@ export function topToonUrl(input: string, kind: 'catalog' | 'reader' | 'image') 
   return url
 }
 
-export async function fetchToptoon(input: string, kind: 'catalog' | 'reader' | 'image') {
+export async function fetchToptoon(input: string, kind: ToptoonResource) {
   const url = topToonUrl(input, kind)
   const cookie = pageHosts.has(url.hostname) ? process.env.TOPTOON_COOKIE : undefined
   if (kind === 'reader' && !cookie) throw new Error('下载免费後記需要配置 TOPTOON_COOKIE')
+  const proxy = configuredProxy()
   try {
     const { data } = await axios.get<ArrayBuffer>(url.href, {
       responseType: 'arraybuffer',
+      proxy,
       maxRedirects: 0,
       timeout: 15000,
       maxContentLength: kind === 'image' ? 24 * 1024 ** 2 : 2 * 1024 ** 2,
       headers: { Referer: `${origin}/`, ...(cookie ? { Cookie: cookie } : {}) },
     })
     return Buffer.from(data)
-  } catch {
-    throw new Error(
-      kind === 'reader'
-        ? '无法读取顶通免费阅读页，请检查会话或导入本地章包'
-        : '无法读取顶通官方页面或图片'
-    )
+  } catch (error) {
+    throw requestError(error, kind, url.hostname)
   }
 }
 
@@ -123,7 +194,20 @@ export function chapterKey(title: string) {
   return normalized.toLowerCase().replace(/\s/g, '')
 }
 
-export function parseToptoonCatalog(html: string): ToptoonCatalog {
+function seriesCover(html: string) {
+  // The C# scraper takes the protocol-relative image value embedded in the page script.
+  for (const [, value] of html.matchAll(/:\s*"(\/\/[^"\r\n]+)"/g)) {
+    try {
+      const url = topToonUrl(decode(value), 'image')
+      if (/\/co_thumb\d+\//i.test(url.pathname)) return url.href
+    } catch {
+      continue
+    }
+  }
+  return undefined
+}
+
+export function parseToptoonCatalog(html: string, includeDetails = true): ToptoonCatalog {
   const meta = (key: string) =>
     [...html.matchAll(/<meta\b[^>]*>/gi)]
       .map(([tag]) => tag)
@@ -169,6 +253,7 @@ export function parseToptoonCatalog(html: string): ToptoonCatalog {
   const id = chapters[0].readingUrl?.match(/\/epView\/(\d+)\//i)?.[1]
   if (id && chapters.some((row) => row.readingUrl && !row.readingUrl.includes(`/epView/${id}/`)))
     throw new Error('目录混入了其他作品的章节')
+  if (!includeDetails) return { id, title, chapters, tags: [], assets: [], character: [] }
   const author = text(html.match(/作家\s*[:：]\s*([^<]+)/i)?.[1])
   const star = text(html.match(/iconStar['"]\s*>\s*<\/span>\s*([\d.]+)/i)?.[1])
   const tags = [...block(html, 'hashTag').matchAll(/#([^<>#]+)/g)]
@@ -189,15 +274,13 @@ export function parseToptoonCatalog(html: string): ToptoonCatalog {
       new RegExp(`<section\\b[^>]*data-type=['"]${key}['"][^>]*>([\\s\\S]*?)<\\/section>`, 'i')
     )?.[1] ?? ''
   const previews = section('scenesteal')
-  const characters = section('character')
-  const characterNames = [...characters.matchAll(/class=['"]characterName['"][^>]*>([^<]+)/gi)]
-  const descriptions = [...characters.matchAll(/class=['"]characterDescription['"][^>]*>([^<]+)/gi)]
-  const characterImages = imgs(characters)
-  const character = characterNames.map(([, name], index) => ({
-    name: text(name),
-    description: text(descriptions[index]?.[1]),
-    file: characterImages[index] ? `character-${index + 1}.jpg` : undefined,
-  }))
+  const character = [...section('character').matchAll(/<li\b[^>]*>([\s\S]*?)<\/li\s*>/gi)]
+    .map(([, card]) => ({
+      name: text(block(card, 'characterName')),
+      description: text(block(card, 'characterDescription')),
+      image: imgs(card)[0],
+    }))
+    .filter((card) => card.name)
   return {
     id,
     title,
@@ -206,15 +289,12 @@ export function parseToptoonCatalog(html: string): ToptoonCatalog {
     describe: property('og:description'),
     tags: [...new Set(tags)],
     publishDate: chapters[0].pubDate,
-    cover: property('og:image'),
+    cover: seriesCover(html),
     character,
     chapters,
     assets: [
       ...numbered('banner', [...new Set(imgs(banner))]),
       ...numbered('thumbnail', imgs(previews)),
-      ...character.flatMap((item, index) =>
-        item.file ? [{ name: item.file, url: characterImages[index] }] : []
-      ),
     ],
   }
 }

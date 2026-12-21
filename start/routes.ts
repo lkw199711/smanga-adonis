@@ -195,6 +195,7 @@ router.get('/system-tools/toptoon/targets', [ToptoonImportsController, 'targets'
 router.post('/system-tools/toptoon/preview', [ToptoonImportsController, 'preview'])
 router.get('/system-tools/toptoon/:id', [ToptoonImportsController, 'show'])
 router.post('/system-tools/toptoon/:id', [ToptoonImportsController, 'submit'])
+router.post('/system-tools/toptoon/:id/scan', [ToptoonImportsController, 'retryScan'])
 router.post('/system-tools/directory-migration/check', [SystemToolsController, 'checkDirectoryMigration'])
 router.get('/system-tools/directory-migration/recent', [SystemToolsController, 'recentDirectoryMigrations'])
 router.post('/system-tools/directory-migration/target', [SystemToolsController, 'createDirectoryMigrationTarget'])

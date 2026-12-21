@@ -1,8 +1,11 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import { z } from 'zod'
 import { addTask } from '#services/queue_service'
+import { getJob } from '#services/queue/sql_queue_repository'
 import {
   createToptoonDraft,
+  enqueueToptoonScan,
+  preflightToptoon,
   readToptoonDraft,
   topToonJobName,
   topToonTargets,
@@ -12,7 +15,9 @@ const localPath = z.string().trim().min(1).max(2048)
 const inputSchema = z
   .object({
     sourcePath: localPath,
-    pathId: z.number().int().positive(),
+    outputPath: localPath,
+    scanAfterOrganize: z.boolean().default(false),
+    pathId: z.number().int().positive().optional(),
     url: z.string().url().max(2048).optional(),
     html: z.string().min(1).max(900000).optional(),
     referencePath: localPath.optional(),
@@ -43,14 +48,13 @@ export default class ToptoonImportsController {
     const result = inputSchema.safeParse(ctx.request.all())
     if (!result.success)
       return ctx.response.status(422).json({ code: 422, message: result.error.issues[0]?.message })
-    const id = await createToptoonDraft(result.data, Number((ctx.request as any).userId))
-    const job = await addTask({
-      taskName: `toptoon_check_${id}`,
-      command: 'taskToptoonPreflight',
-      args: { id },
-      timeout: 3600000,
+    const userId = Number((ctx.request as any).userId)
+    const id = await createToptoonDraft(result.data, userId)
+    await preflightToptoon(id)
+    return ctx.response.json({
+      code: 200,
+      data: { id, status: await readToptoonDraft(id, userId) },
     })
-    return ctx.response.status(202).json({ code: 200, data: { id, jobId: job && job.id } })
   }
 
   async show(ctx: HttpContext) {
@@ -59,8 +63,18 @@ export default class ToptoonImportsController {
     const status = id.success
       ? await readToptoonDraft(id.data, Number((ctx.request as any).userId))
       : null
-    if (!status) return ctx.response.status(404).json({ code: 404, message: '找不到整理计划' })
-    return ctx.response.json({ code: 200, data: status })
+    if (!status) {
+      if (ctx.request.input('allowMissing') === 'true')
+        return ctx.response.json({ code: 200, data: null })
+      return ctx.response.status(404).json({ code: 404, message: '找不到整理计划' })
+    }
+    const jobId = z.coerce.number().int().positive().safeParse(ctx.request.input('jobId'))
+    const job = jobId.success ? await getJob(jobId.data) : null
+    const queueState =
+      id.success && job?.data.command === 'taskToptoonImport' && job.data.args?.id === id.data
+        ? job.status
+        : undefined
+    return ctx.response.json({ code: 200, data: status, queueState })
   }
 
   async submit(ctx: HttpContext) {
@@ -71,7 +85,7 @@ export default class ToptoonImportsController {
       : null
     if (!status || !id.success)
       return ctx.response.status(404).json({ code: 404, message: '找不到整理计划' })
-    if (!['ready', 'published', 'failed'].includes(status.phase))
+    if (!['ready', 'failed'].includes(status.phase))
       return ctx.response
         .status(409)
         .json({ code: 409, message: '整理计划未通过预检或任务正在执行' })
@@ -88,5 +102,22 @@ export default class ToptoonImportsController {
     return ctx.response
       .status(202)
       .json({ code: 200, message: '已加入整理队列', data: { jobId: job.id } })
+  }
+
+  async retryScan(ctx: HttpContext) {
+    if (!this.admin(ctx)) return
+    const id = z.string().uuid().safeParse(ctx.params.id)
+    const status = id.success
+      ? await readToptoonDraft(id.data, Number((ctx.request as any).userId))
+      : null
+    if (!status || !id.success)
+      return ctx.response.status(404).json({ code: 404, message: '找不到整理计划' })
+    if (status.phase !== 'done' || !status.scanPathId || status.scan?.phase !== 'failed')
+      return ctx.response.status(409).json({ code: 409, message: '当前任务无需重试入库' })
+    const job = await enqueueToptoonScan(id.data)
+    if (!job) return ctx.response.status(409).json({ code: 409, message: '扫描任务正在排队或执行' })
+    return ctx.response
+      .status(202)
+      .json({ code: 200, message: '已加入扫描队列', data: { jobId: job.id } })
   }
 }
