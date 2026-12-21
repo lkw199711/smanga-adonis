@@ -6,13 +6,16 @@ import sharp from 'sharp'
 import { execFileSync } from 'child_process'
 import { createRequire } from 'module'
 import { fileURLToPath } from 'url'
+import { parseArgs } from 'node:util'
 
 const require = createRequire(import.meta.url)
 const AdmZip = require('adm-zip')
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
-const BASE_PATH = path.join(__dirname, 'test-manga-data')
+const { values } = parseArgs({ options: { output: { type: 'string' } } })
+const defaultBasePath = path.join(__dirname, 'test-manga-data')
+const BASE_PATH = values.output === undefined ? defaultBasePath : path.resolve(values.output)
 
 const palette = ['#c94f4f', '#3f7c85', '#d4a017', '#4f6fb5', '#6f8f4e', '#8a5a83', '#c06f3d']
 
@@ -31,10 +34,12 @@ function assertSafeBasePath() {
   }
 }
 
-function resetBasePath() {
-  assertSafeBasePath()
-  fs.rmSync(BASE_PATH, { recursive: true, force: true })
-  fs.mkdirSync(BASE_PATH, { recursive: true })
+function prepareBasePath() {
+  if (values.output === undefined) {
+    assertSafeBasePath()
+    fs.rmSync(BASE_PATH, { recursive: true, force: true })
+  }
+  fs.mkdirSync(BASE_PATH)
   stats.directories += 1
 }
 
@@ -305,7 +310,7 @@ async function createCbzChapter(filePath, mangaName, chapterName, pageCount = 3)
 }
 
 async function generateFixtures() {
-  resetBasePath()
+  prepareBasePath()
 
   const serialRoot = path.join(BASE_PATH, '01-manga-chapter-image')
   await createMangaWithChapters(serialRoot, '连载漫画A', ['第01话 开始', '第02话 继续'])
@@ -421,12 +426,10 @@ async function generateFixtures() {
 }
 
 function formatReadme() {
-  const prettierBin = process.platform === 'win32' ? 'npx.cmd' : 'npx'
-
   try {
-    execFileSync(prettierBin, ['prettier', '--write', path.join(BASE_PATH, 'README.md')], {
+    const prettierBin = require.resolve('prettier/bin/prettier.cjs')
+    execFileSync(process.execPath, [prettierBin, '--write', path.join(BASE_PATH, 'README.md')], {
       stdio: 'ignore',
-      shell: process.platform === 'win32',
     })
   } catch {
     // Prettier is only used to keep the generated markdown tidy in this dev fixture.

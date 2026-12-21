@@ -1,6 +1,8 @@
+import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { test } from '@japa/runner'
 import ScanDiscoveryService from '#services/scan/scan_discovery_service'
 import {
@@ -15,9 +17,23 @@ import {
 } from '#services/scan/scan_config_service'
 import { previewPathValidator } from '#validators/path'
 
-const fixtureRoot = path.resolve('test-manga-data')
+test.group('scan templates', (group) => {
+  let fixtureRoot: string
 
-test.group('scan templates', () => {
+  group.setup(() => {
+    const generator = fileURLToPath(new URL('../../generate-test-manga.mjs', import.meta.url))
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'smanga-scan-'))
+    fixtureRoot = path.join(directory, 'test-manga-data')
+    const cleanup = () => fs.rmSync(directory, { recursive: true, force: true })
+    try {
+      execFileSync(process.execPath, [generator, '--output', fixtureRoot], { stdio: 'inherit' })
+    } catch (error) {
+      cleanup()
+      throw error
+    }
+    return cleanup
+  })
+
   test('exposes the six supported concrete directory templates', ({ assert }) => {
     assert.lengthOf(listConcreteScanTemplates(), 6)
   })

@@ -3,6 +3,12 @@ node_modules
 build
 tmp
 
+# Generated manga test fixtures
+/test-manga-data/
+
+# Android APKs are distributed as release attachments
+/data-example/file/*.apk
+
 # Secrets
 /.env
 .env.local
@@ -21,6 +27,7 @@ yarn-error.log
 .idea
 .vscode
 .joycode
+/.qoder/
 
 # Platform specific
 .DS_Store
